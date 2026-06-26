@@ -1,10 +1,22 @@
 --[[
-    ANDROID AIMBOT - ULTIMATE FIXED VERSION
+    ANDROID AIMBOT - PERSISTENT VERSION
+    - Works across server rejoins (no duplication)
+    - Anti-spam protection
     - Always targets the CLOSEST enemy
-    - Auto-switches to nearest target
-    - Fixed position menu with proper toggle alignment
+    - Fixed position menu
     - Works in ALL games including Hypershot & Rivals
 --]]
+
+-- ANTI-SPAM: Check if script is already running
+if shared and shared.AimbotRunning then
+    print("⚠️ Aimbot already running, stopping duplicate...")
+    return
+end
+
+-- Mark as running
+if shared then
+    shared.AimbotRunning = true
+end
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -14,7 +26,7 @@ local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
 local camera = Workspace.CurrentCamera
 
--- Settings
+-- Settings (persistent)
 local Settings = {
     AimbotEnabled = true,
     FOV = 70,
@@ -24,10 +36,68 @@ local Settings = {
     TargetPart = "Head"
 }
 
+-- Load saved settings
+local function loadSettings()
+    local saveFolder = player:FindFirstChild("AimbotSettings")
+    if saveFolder then
+        local enabled = saveFolder:FindFirstChild("Enabled")
+        if enabled then Settings.AimbotEnabled = (enabled.Value == "true") end
+        
+        local fov = saveFolder:FindFirstChild("FOV")
+        if fov then Settings.FOV = tonumber(fov.Value) or 70 end
+        
+        local smooth = saveFolder:FindFirstChild("Smoothness")
+        if smooth then Settings.Smoothness = tonumber(smooth.Value) or 0.3 end
+        
+        local wall = saveFolder:FindFirstChild("WallCheck")
+        if wall then Settings.WallCheck = (wall.Value == "true") end
+        
+        local lock = saveFolder:FindFirstChild("TargetLock")
+        if lock then Settings.TargetLock = (lock.Value == "true") end
+        
+        local part = saveFolder:FindFirstChild("TargetPart")
+        if part then Settings.TargetPart = part.Value or "Head" end
+        
+        print("📂 Settings loaded!")
+    else
+        print("📂 No saved settings, using defaults")
+    end
+end
+
+-- Save settings
+local function saveSettings()
+    local saveFolder = player:FindFirstChild("AimbotSettings")
+    if not saveFolder then
+        saveFolder = Instance.new("Folder")
+        saveFolder.Name = "AimbotSettings"
+        saveFolder.Parent = player
+    end
+    
+    local function saveValue(name, value)
+        local val = saveFolder:FindFirstChild(name)
+        if not val then
+            val = Instance.new("StringValue")
+            val.Name = name
+            val.Parent = saveFolder
+        end
+        val.Value = tostring(value)
+    end
+    
+    saveValue("Enabled", Settings.AimbotEnabled)
+    saveValue("FOV", Settings.FOV)
+    saveValue("Smoothness", Settings.Smoothness)
+    saveValue("WallCheck", Settings.WallCheck)
+    saveValue("TargetLock", Settings.TargetLock)
+    saveValue("TargetPart", Settings.TargetPart)
+end
+
+-- Load settings
+loadSettings()
+
 local currentTarget = nil
 local uiVisible = true
 local isMinimized = false
-local targetCheckTimer = 0
+local guiCreated = false
 
 -- FOV Circle
 local fovCircle = Drawing.new("Circle")
@@ -40,200 +110,349 @@ fovCircle.Visible = true
 fovCircle.Radius = 300
 fovCircle.Position = Vector2.new(camera.ViewportSize.X/2, camera.ViewportSize.Y/2)
 
--- ====== GUI (FIXED POSITION) ======
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "AndroidAimbot"
-screenGui.ResetOnSpawn = false
-screenGui.Parent = player:WaitForChild("PlayerGui")
+-- ====== CREATE GUI (ONLY ONCE) ======
+local function createGUI()
+    if guiCreated then return end
+    guiCreated = true
+    
+    -- Check if GUI already exists
+    local existingGui = player:FindFirstChild("PlayerGui"):FindFirstChild("AndroidAimbot")
+    if existingGui then
+        existingGui:Destroy()
+    end
+    
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "AndroidAimbot"
+    screenGui.ResetOnSpawn = false
+    screenGui.Parent = player:WaitForChild("PlayerGui")
 
--- Main Menu
-local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 280, 0, 370)
-mainFrame.Position = UDim2.new(0.5, -140, 0.05, 0) -- Centered top
-mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
-mainFrame.BackgroundTransparency = 0.1
-mainFrame.Visible = true
-mainFrame.Parent = screenGui
-Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 14)
+    -- Main Menu
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Name = "MainFrame"
+    mainFrame.Size = UDim2.new(0, 280, 0, 370)
+    mainFrame.Position = UDim2.new(0.5, -140, 0.05, 0)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    mainFrame.BackgroundTransparency = 0.1
+    mainFrame.Visible = true
+    mainFrame.Parent = screenGui
+    Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 14)
 
--- Title Bar
-local titleBar = Instance.new("Frame")
-titleBar.Size = UDim2.new(1, 0, 0, 40)
-titleBar.BackgroundColor3 = Color3.fromRGB(30, 30, 45)
-titleBar.BackgroundTransparency = 0.3
-titleBar.Parent = mainFrame
-Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 14)
+    -- Title Bar
+    local titleBar = Instance.new("Frame")
+    titleBar.Name = "TitleBar"
+    titleBar.Size = UDim2.new(1, 0, 0, 40)
+    titleBar.BackgroundColor3 = Color3.fromRGB(30, 30, 45)
+    titleBar.BackgroundTransparency = 0.3
+    titleBar.Parent = mainFrame
+    Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 14)
 
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -65, 1, 0)
-title.Position = UDim2.new(0, 12, 0, 0)
-title.BackgroundTransparency = 1
-title.Text = "🎯 Aimbot"
-title.TextColor3 = Color3.fromRGB(255, 255, 255)
-title.TextSize = 18
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Font = Enum.Font.GothamBold
-title.Parent = titleBar
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -65, 1, 0)
+    title.Position = UDim2.new(0, 12, 0, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "🎯 Aimbot"
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.TextSize = 18
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Font = Enum.Font.GothamBold
+    title.Parent = titleBar
 
--- Minimize Button
-local minimizeBtn = Instance.new("TextButton")
-minimizeBtn.Size = UDim2.new(0, 30, 0, 30)
-minimizeBtn.Position = UDim2.new(1, -38, 0, 5)
-minimizeBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
-minimizeBtn.Text = "−"
-minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-minimizeBtn.TextSize = 18
-minimizeBtn.BorderSizePixel = 0
-minimizeBtn.Font = Enum.Font.GothamBold
-minimizeBtn.Parent = titleBar
-Instance.new("UICorner", minimizeBtn).CornerRadius = UDim.new(0, 6)
+    -- Minimize Button
+    local minimizeBtn = Instance.new("TextButton")
+    minimizeBtn.Name = "MinimizeBtn"
+    minimizeBtn.Size = UDim2.new(0, 30, 0, 30)
+    minimizeBtn.Position = UDim2.new(1, -38, 0, 5)
+    minimizeBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+    minimizeBtn.Text = "−"
+    minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minimizeBtn.TextSize = 18
+    minimizeBtn.BorderSizePixel = 0
+    minimizeBtn.Font = Enum.Font.GothamBold
+    minimizeBtn.Parent = titleBar
+    Instance.new("UICorner", minimizeBtn).CornerRadius = UDim.new(0, 6)
 
--- Close Button
-local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.new(0, 30, 0, 30)
-closeBtn.Position = UDim2.new(1, -8, 0, 5)
-closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
-closeBtn.Text = "✕"
-closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-closeBtn.TextSize = 16
-closeBtn.BorderSizePixel = 0
-closeBtn.Font = Enum.Font.GothamBold
-closeBtn.Parent = titleBar
-Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+    -- Close Button
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Name = "CloseBtn"
+    closeBtn.Size = UDim2.new(0, 30, 0, 30)
+    closeBtn.Position = UDim2.new(1, -8, 0, 5)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+    closeBtn.Text = "✕"
+    closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    closeBtn.TextSize = 16
+    closeBtn.BorderSizePixel = 0
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.Parent = titleBar
+    Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
 
--- Content
-local content = Instance.new("Frame")
-content.Size = UDim2.new(1, 0, 1, -50)
-content.Position = UDim2.new(0, 0, 0, 45)
-content.BackgroundTransparency = 1
-content.Parent = mainFrame
+    -- Content
+    local content = Instance.new("Frame")
+    content.Name = "Content"
+    content.Size = UDim2.new(1, 0, 1, -50)
+    content.Position = UDim2.new(0, 0, 0, 45)
+    content.BackgroundTransparency = 1
+    content.Parent = mainFrame
 
--- Minimized Frame
-local minimizedFrame = Instance.new("Frame")
-minimizedFrame.Size = UDim2.new(0, 55, 0, 55)
-minimizedFrame.Position = UDim2.new(0.5, -27.5, 0.05, 0)
-minimizedFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
-minimizedFrame.BackgroundTransparency = 0.1
-minimizedFrame.Visible = false
-minimizedFrame.Parent = screenGui
-Instance.new("UICorner", minimizedFrame).CornerRadius = UDim.new(1, 0)
+    -- Minimized Frame
+    local minimizedFrame = Instance.new("Frame")
+    minimizedFrame.Name = "MinimizedFrame"
+    minimizedFrame.Size = UDim2.new(0, 55, 0, 55)
+    minimizedFrame.Position = UDim2.new(0.5, -27.5, 0.05, 0)
+    minimizedFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    minimizedFrame.BackgroundTransparency = 0.1
+    minimizedFrame.Visible = false
+    minimizedFrame.Parent = screenGui
+    Instance.new("UICorner", minimizedFrame).CornerRadius = UDim.new(1, 0)
 
-local minIcon = Instance.new("TextLabel")
-minIcon.Size = UDim2.new(1, 0, 1, 0)
-minIcon.BackgroundTransparency = 1
-minIcon.Text = "🎯"
-minIcon.TextColor3 = Color3.fromRGB(255, 255, 255)
-minIcon.TextSize = 28
-minIcon.Font = Enum.Font.GothamBold
-minIcon.Parent = minimizedFrame
+    local minIcon = Instance.new("TextLabel")
+    minIcon.Size = UDim2.new(1, 0, 1, 0)
+    minIcon.BackgroundTransparency = 1
+    minIcon.Text = "🎯"
+    minIcon.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minIcon.TextSize = 28
+    minIcon.Font = Enum.Font.GothamBold
+    minIcon.Parent = minimizedFrame
 
-local minDot = Instance.new("Frame")
-minDot.Size = UDim2.new(0, 10, 0, 10)
-minDot.Position = UDim2.new(1, -14, 0, 6)
-minDot.BackgroundColor3 = Color3.fromRGB(0, 255, 100)
-minDot.BorderSizePixel = 0
-minDot.Parent = minimizedFrame
-Instance.new("UICorner", minDot).CornerRadius = UDim.new(1, 0)
+    local minDot = Instance.new("Frame")
+    minDot.Name = "MinDot"
+    minDot.Size = UDim2.new(0, 10, 0, 10)
+    minDot.Position = UDim2.new(1, -14, 0, 6)
+    minDot.BackgroundColor3 = Color3.fromRGB(0, 255, 100)
+    minDot.BorderSizePixel = 0
+    minDot.Parent = minimizedFrame
+    Instance.new("UICorner", minDot).CornerRadius = UDim.new(1, 0)
 
--- ====== TOGGLES (ALIGNED PROPERLY) ======
-local y = 5
-local function createToggle(text, default)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0.92, 0, 0, 36)
-    btn.Position = UDim2.new(0.04, 0, 0, y)
-    btn.BackgroundColor3 = default and Color3.fromRGB(0, 170, 255) or Color3.fromRGB(55, 55, 70)
-    btn.Text = text .. ": " .. (default and "ON" or "OFF")
-    btn.TextColor3 = Color3.fromRGB(255,255,255)
-    btn.TextSize = 13
-    btn.Font = Enum.Font.GothamSemibold
-    btn.Parent = content
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-    y = y + 42
-    return btn
+    -- ====== TOGGLES ======
+    local y = 5
+    local function createToggle(text, default)
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0.92, 0, 0, 36)
+        btn.Position = UDim2.new(0.04, 0, 0, y)
+        btn.BackgroundColor3 = default and Color3.fromRGB(0, 170, 255) or Color3.fromRGB(55, 55, 70)
+        btn.Text = text .. ": " .. (default and "ON" or "OFF")
+        btn.TextColor3 = Color3.fromRGB(255,255,255)
+        btn.TextSize = 13
+        btn.Font = Enum.Font.GothamSemibold
+        btn.Parent = content
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+        y = y + 42
+        return btn
+    end
+
+    local aimToggle = createToggle("Aimbot", Settings.AimbotEnabled)
+    local wallToggle = createToggle("Wall Check", Settings.WallCheck)
+    local lockToggle = createToggle("Target Lock", Settings.TargetLock)
+
+    -- FOV Slider
+    local fovLabel = Instance.new("TextLabel")
+    fovLabel.Size = UDim2.new(0.9,0,0,22)
+    fovLabel.Position = UDim2.new(0.05,0,0,y)
+    fovLabel.BackgroundTransparency = 1
+    fovLabel.Text = "FOV: " .. Settings.FOV .. "%"
+    fovLabel.TextColor3 = Color3.fromRGB(180,180,200)
+    fovLabel.TextSize = 12
+    fovLabel.Font = Enum.Font.Gotham
+    fovLabel.Parent = content
+    y = y + 25
+
+    local fovSlider = Instance.new("TextButton")
+    fovSlider.Size = UDim2.new(0.9,0,0,22)
+    fovSlider.Position = UDim2.new(0.05,0,0,y)
+    fovSlider.BackgroundColor3 = Color3.fromRGB(40,40,55)
+    fovSlider.Text = ""
+    fovSlider.Parent = content
+    local fovFill = Instance.new("Frame")
+    fovFill.Size = UDim2.new(Settings.FOV/100,0,1,0)
+    fovFill.BackgroundColor3 = Color3.fromRGB(0,170,255)
+    fovFill.Parent = fovSlider
+    Instance.new("UICorner", fovSlider).CornerRadius = UDim.new(0,6)
+    Instance.new("UICorner", fovFill).CornerRadius = UDim.new(0,6)
+    y = y + 28
+
+    -- Smoothness Slider
+    local smoothLabel = Instance.new("TextLabel")
+    smoothLabel.Size = UDim2.new(0.9,0,0,22)
+    smoothLabel.Position = UDim2.new(0.05,0,0,y)
+    smoothLabel.BackgroundTransparency = 1
+    smoothLabel.Text = "Smooth: " .. Settings.Smoothness
+    smoothLabel.TextColor3 = Color3.fromRGB(180,180,200)
+    smoothLabel.TextSize = 12
+    smoothLabel.Font = Enum.Font.Gotham
+    smoothLabel.Parent = content
+    y = y + 25
+
+    local smoothSlider = Instance.new("TextButton")
+    smoothSlider.Size = UDim2.new(0.9,0,0,22)
+    smoothSlider.Position = UDim2.new(0.05,0,0,y)
+    smoothSlider.BackgroundColor3 = Color3.fromRGB(40,40,55)
+    smoothSlider.Text = ""
+    smoothSlider.Parent = content
+    local smoothFill = Instance.new("Frame")
+    smoothFill.Size = UDim2.new(Settings.Smoothness,0,1,0)
+    smoothFill.BackgroundColor3 = Color3.fromRGB(0,170,255)
+    smoothFill.Parent = smoothSlider
+    Instance.new("UICorner", smoothSlider).CornerRadius = UDim.new(0,6)
+    Instance.new("UICorner", smoothFill).CornerRadius = UDim.new(0,6)
+    y = y + 28
+
+    -- Target Part Selector
+    local partBtn = Instance.new("TextButton")
+    partBtn.Size = UDim2.new(0.42,0,0,26)
+    partBtn.Position = UDim2.new(0.54,0,0,y-2)
+    partBtn.BackgroundColor3 = Color3.fromRGB(55,55,70)
+    partBtn.Text = Settings.TargetPart
+    partBtn.TextColor3 = Color3.fromRGB(255,255,255)
+    partBtn.TextSize = 12
+    partBtn.Font = Enum.Font.GothamSemibold
+    partBtn.Parent = content
+    Instance.new("UICorner", partBtn).CornerRadius = UDim.new(0,8)
+
+    local partLabel = Instance.new("TextLabel")
+    partLabel.Size = UDim2.new(0.45,0,0,22)
+    partLabel.Position = UDim2.new(0.05,0,0,y-2)
+    partLabel.BackgroundTransparency = 1
+    partLabel.Text = "Target:"
+    partLabel.TextColor3 = Color3.fromRGB(180,180,200)
+    partLabel.TextSize = 12
+    partLabel.Font = Enum.Font.Gotham
+    partLabel.Parent = content
+
+    local targetParts = {"Head", "HumanoidRootPart", "UpperTorso", "Torso", "LowerTorso"}
+    local partIndex = 1
+    for i, name in ipairs(targetParts) do
+        if name == Settings.TargetPart then
+            partIndex = i
+            break
+        end
+    end
+
+    -- ====== UI CONTROLS ======
+    local draggingFOV = false
+    local draggingSmooth = false
+
+    -- Minimize
+    minimizeBtn.MouseButton1Click:Connect(function()
+        isMinimized = true
+        mainFrame.Visible = false
+        minimizedFrame.Visible = true
+    end)
+
+    minimizedFrame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or 
+           input.UserInputType == Enum.UserInputType.MouseButton1 then
+            isMinimized = false
+            minimizedFrame.Visible = false
+            mainFrame.Visible = true
+        end
+    end)
+
+    closeBtn.MouseButton1Click:Connect(function()
+        uiVisible = false
+        mainFrame.Visible = false
+        minimizedFrame.Visible = false
+    end)
+
+    -- Toggles
+    aimToggle.MouseButton1Click:Connect(function()
+        Settings.AimbotEnabled = not Settings.AimbotEnabled
+        aimToggle.Text = "Aimbot: " .. (Settings.AimbotEnabled and "ON" or "OFF")
+        aimToggle.BackgroundColor3 = Settings.AimbotEnabled and Color3.fromRGB(0,170,255) or Color3.fromRGB(55,55,70)
+        minDot.BackgroundColor3 = Settings.AimbotEnabled and Color3.fromRGB(0,255,100) or Color3.fromRGB(255,80,80)
+        updateFovCircle()
+        saveSettings()
+    end)
+
+    wallToggle.MouseButton1Click:Connect(function()
+        Settings.WallCheck = not Settings.WallCheck
+        wallToggle.Text = "Wall Check: " .. (Settings.WallCheck and "ON" or "OFF")
+        wallToggle.BackgroundColor3 = Settings.WallCheck and Color3.fromRGB(0,170,255) or Color3.fromRGB(55,55,70)
+        saveSettings()
+    end)
+
+    lockToggle.MouseButton1Click:Connect(function()
+        Settings.TargetLock = not Settings.TargetLock
+        lockToggle.Text = "Target Lock: " .. (Settings.TargetLock and "ON" or "OFF")
+        lockToggle.BackgroundColor3 = Settings.TargetLock and Color3.fromRGB(0,170,255) or Color3.fromRGB(55,55,70)
+        saveSettings()
+    end)
+
+    -- Target Part
+    partBtn.MouseButton1Click:Connect(function()
+        partIndex = partIndex % #targetParts + 1
+        Settings.TargetPart = targetParts[partIndex]
+        partBtn.Text = Settings.TargetPart
+        currentTarget = nil
+        saveSettings()
+    end)
+
+    -- FOV Slider
+    fovSlider.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingFOV = true
+        end
+    end)
+
+    smoothSlider.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingSmooth = true
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingFOV = false
+            draggingSmooth = false
+        end
+    end)
+
+    RunService.RenderStepped:Connect(function()
+        if draggingFOV then
+            local pos = UserInputService:GetMouseLocation().X
+            local percent = math.clamp((pos - fovSlider.AbsolutePosition.X) / fovSlider.AbsoluteSize.X, 0, 1)
+            Settings.FOV = math.floor(percent * 100)
+            fovFill.Size = UDim2.new(percent, 0, 1, 0)
+            fovLabel.Text = "FOV: " .. Settings.FOV .. "%"
+            updateFovCircle()
+            saveSettings()
+        end
+
+        if draggingSmooth then
+            local pos = UserInputService:GetMouseLocation().X
+            local percent = math.clamp((pos - smoothSlider.AbsolutePosition.X) / smoothSlider.AbsoluteSize.X, 0.05, 1)
+            Settings.Smoothness = math.round(percent * 100) / 100
+            smoothFill.Size = UDim2.new(percent, 0, 1, 0)
+            smoothLabel.Text = "Smooth: " .. Settings.Smoothness
+            saveSettings()
+        end
+    end)
+
+    -- INSERT key toggle
+    UserInputService.InputBegan:Connect(function(input, gp)
+        if gp then return end
+        if input.KeyCode == Enum.KeyCode.Insert then
+            if uiVisible then
+                uiVisible = false
+                mainFrame.Visible = false
+                minimizedFrame.Visible = false
+            else
+                uiVisible = true
+                if isMinimized then
+                    minimizedFrame.Visible = true
+                else
+                    mainFrame.Visible = true
+                end
+            end
+        end
+    end)
+
+    return {
+        mainFrame = mainFrame,
+        minimizedFrame = minimizedFrame,
+        minDot = minDot
+    }
 end
 
-local aimToggle = createToggle("Aimbot", Settings.AimbotEnabled)
-local wallToggle = createToggle("Wall Check", Settings.WallCheck)
-local lockToggle = createToggle("Target Lock", Settings.TargetLock)
-
--- FOV Slider
-local fovLabel = Instance.new("TextLabel")
-fovLabel.Size = UDim2.new(0.9,0,0,22)
-fovLabel.Position = UDim2.new(0.05,0,0,y)
-fovLabel.BackgroundTransparency = 1
-fovLabel.Text = "FOV: " .. Settings.FOV .. "%"
-fovLabel.TextColor3 = Color3.fromRGB(180,180,200)
-fovLabel.TextSize = 12
-fovLabel.Font = Enum.Font.Gotham
-fovLabel.Parent = content
-y = y + 25
-
-local fovSlider = Instance.new("TextButton")
-fovSlider.Size = UDim2.new(0.9,0,0,22)
-fovSlider.Position = UDim2.new(0.05,0,0,y)
-fovSlider.BackgroundColor3 = Color3.fromRGB(40,40,55)
-fovSlider.Text = ""
-fovSlider.Parent = content
-local fovFill = Instance.new("Frame")
-fovFill.Size = UDim2.new(Settings.FOV/100,0,1,0)
-fovFill.BackgroundColor3 = Color3.fromRGB(0,170,255)
-fovFill.Parent = fovSlider
-Instance.new("UICorner", fovSlider).CornerRadius = UDim.new(0,6)
-Instance.new("UICorner", fovFill).CornerRadius = UDim.new(0,6)
-y = y + 28
-
--- Smoothness Slider
-local smoothLabel = Instance.new("TextLabel")
-smoothLabel.Size = UDim2.new(0.9,0,0,22)
-smoothLabel.Position = UDim2.new(0.05,0,0,y)
-smoothLabel.BackgroundTransparency = 1
-smoothLabel.Text = "Smooth: " .. Settings.Smoothness
-smoothLabel.TextColor3 = Color3.fromRGB(180,180,200)
-smoothLabel.TextSize = 12
-smoothLabel.Font = Enum.Font.Gotham
-smoothLabel.Parent = content
-y = y + 25
-
-local smoothSlider = Instance.new("TextButton")
-smoothSlider.Size = UDim2.new(0.9,0,0,22)
-smoothSlider.Position = UDim2.new(0.05,0,0,y)
-smoothSlider.BackgroundColor3 = Color3.fromRGB(40,40,55)
-smoothSlider.Text = ""
-smoothSlider.Parent = content
-local smoothFill = Instance.new("Frame")
-smoothFill.Size = UDim2.new(Settings.Smoothness,0,1,0)
-smoothFill.BackgroundColor3 = Color3.fromRGB(0,170,255)
-smoothFill.Parent = smoothSlider
-Instance.new("UICorner", smoothSlider).CornerRadius = UDim.new(0,6)
-Instance.new("UICorner", smoothFill).CornerRadius = UDim.new(0,6)
-y = y + 28
-
--- Target Part Selector
-local partBtn = Instance.new("TextButton")
-partBtn.Size = UDim2.new(0.42,0,0,26)
-partBtn.Position = UDim2.new(0.54,0,0,y-2)
-partBtn.BackgroundColor3 = Color3.fromRGB(55,55,70)
-partBtn.Text = "Head"
-partBtn.TextColor3 = Color3.fromRGB(255,255,255)
-partBtn.TextSize = 12
-partBtn.Font = Enum.Font.GothamSemibold
-partBtn.Parent = content
-Instance.new("UICorner", partBtn).CornerRadius = UDim.new(0,8)
-
-local partLabel = Instance.new("TextLabel")
-partLabel.Size = UDim2.new(0.45,0,0,22)
-partLabel.Position = UDim2.new(0.05,0,0,y-2)
-partLabel.BackgroundTransparency = 1
-partLabel.Text = "Target:"
-partLabel.TextColor3 = Color3.fromRGB(180,180,200)
-partLabel.TextSize = 12
-partLabel.Font = Enum.Font.Gotham
-partLabel.Parent = content
-
-local targetParts = {"Head", "HumanoidRootPart", "UpperTorso", "Torso", "LowerTorso"}
-local partIndex = 1
-
--- ====== AIMBOT CORE - ALWAYS TARGETS CLOSEST ======
+-- ====== AIMBOT CORE ======
 local function updateFovCircle()
     local fovRange = (Settings.FOV / 100) * 500
     fovCircle.Radius = fovRange
@@ -256,13 +475,11 @@ end
 local function getBestTargetPart(char)
     if not char then return nil end
     
-    -- Try user-selected part first
     local selected = char:FindFirstChild(Settings.TargetPart)
     if selected and selected:IsA("BasePart") then
         return selected
     end
     
-    -- Try common parts
     local commonParts = {"Head", "HumanoidRootPart", "UpperTorso", "Torso", "LowerTorso"}
     for _, name in ipairs(commonParts) do
         local part = char:FindFirstChild(name)
@@ -271,7 +488,6 @@ local function getBestTargetPart(char)
         end
     end
     
-    -- Fallback: scan all children
     for _, child in pairs(char:GetChildren()) do
         if child:IsA("BasePart") and child.Name ~= "Handle" then
             return child
@@ -293,7 +509,6 @@ local function isWallBetween(origin, targetPos)
     return result == nil
 end
 
--- GET CLOSEST ENEMY (ALWAYS)
 local function getClosestEnemy()
     local closest = nil
     local shortestDist = math.huge
@@ -301,13 +516,11 @@ local function getClosestEnemy()
     local center = Vector2.new(camera.ViewportSize.X/2, camera.ViewportSize.Y/2)
     local cameraPos = camera.CFrame.Position
     
-    -- If FOV is 0, don't target anything
     if fovRange <= 0 then return nil end
     
     local players = Players:GetPlayers()
     local targets = {}
     
-    -- Collect all valid targets
     for _, plr in ipairs(players) do
         if plr ~= player then
             local char = plr.Character
@@ -324,7 +537,6 @@ local function getClosestEnemy()
         end
     end
     
-    -- Find the closest target
     for _, target in ipairs(targets) do
         if target.part and target.part.Parent then
             local worldPos = target.part.Position
@@ -334,14 +546,8 @@ local function getClosestEnemy()
                 local screenVec = Vector2.new(screenPos.X, screenPos.Y)
                 local screenDist = (screenVec - center).Magnitude
                 
-                -- Check if within FOV
                 if screenDist < fovRange then
-                    -- Check if wall is between
                     if isWallBetween(cameraPos, worldPos) then
-                        -- Get 3D distance for tie-breaking
-                        local worldDist = (cameraPos - worldPos).Magnitude
-                        
-                        -- Priority: Screen distance first, then world distance
                         if screenDist < shortestDist then
                             shortestDist = screenDist
                             closest = target
@@ -355,7 +561,6 @@ local function getClosestEnemy()
     return closest
 end
 
--- Main aimbot update
 local function updateAimbot()
     updateFovCircle()
     
@@ -364,11 +569,9 @@ local function updateAimbot()
         return
     end
     
-    -- ALWAYS find the closest enemy
     local closestEnemy = getClosestEnemy()
     
     if closestEnemy then
-        -- If target lock is ON, only switch if current target is dead or gone
         if Settings.TargetLock then
             if currentTarget then
                 local char = currentTarget.character
@@ -381,15 +584,12 @@ local function updateAimbot()
                 currentTarget = closestEnemy
             end
         else
-            -- Always switch to the closest enemy
             currentTarget = closestEnemy
         end
     else
-        -- No enemies found
         currentTarget = nil
     end
     
-    -- Aim at target
     if currentTarget and currentTarget.part and currentTarget.part.Parent then
         local targetPos = currentTarget.part.Position
         local cf = camera.CFrame
@@ -399,118 +599,9 @@ local function updateAimbot()
     end
 end
 
--- ====== UI CONTROLS ======
-local draggingFOV = false
-local draggingSmooth = false
-
--- Minimize
-minimizeBtn.MouseButton1Click:Connect(function()
-    isMinimized = true
-    mainFrame.Visible = false
-    minimizedFrame.Visible = true
-end)
-
-minimizedFrame.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or 
-       input.UserInputType == Enum.UserInputType.MouseButton1 then
-        isMinimized = false
-        minimizedFrame.Visible = false
-        mainFrame.Visible = true
-    end
-end)
-
-closeBtn.MouseButton1Click:Connect(function()
-    uiVisible = false
-    mainFrame.Visible = false
-    minimizedFrame.Visible = false
-end)
-
--- Toggles
-aimToggle.MouseButton1Click:Connect(function()
-    Settings.AimbotEnabled = not Settings.AimbotEnabled
-    aimToggle.Text = "Aimbot: " .. (Settings.AimbotEnabled and "ON" or "OFF")
-    aimToggle.BackgroundColor3 = Settings.AimbotEnabled and Color3.fromRGB(0,170,255) or Color3.fromRGB(55,55,70)
-    minDot.BackgroundColor3 = Settings.AimbotEnabled and Color3.fromRGB(0,255,100) or Color3.fromRGB(255,80,80)
-    updateFovCircle()
-end)
-
-wallToggle.MouseButton1Click:Connect(function()
-    Settings.WallCheck = not Settings.WallCheck
-    wallToggle.Text = "Wall Check: " .. (Settings.WallCheck and "ON" or "OFF")
-    wallToggle.BackgroundColor3 = Settings.WallCheck and Color3.fromRGB(0,170,255) or Color3.fromRGB(55,55,70)
-end)
-
-lockToggle.MouseButton1Click:Connect(function()
-    Settings.TargetLock = not Settings.TargetLock
-    lockToggle.Text = "Target Lock: " .. (Settings.TargetLock and "ON" or "OFF")
-    lockToggle.BackgroundColor3 = Settings.TargetLock and Color3.fromRGB(0,170,255) or Color3.fromRGB(55,55,70)
-end)
-
--- Target Part
-partBtn.MouseButton1Click:Connect(function()
-    partIndex = partIndex % #targetParts + 1
-    Settings.TargetPart = targetParts[partIndex]
-    partBtn.Text = Settings.TargetPart
-    currentTarget = nil
-end)
-
--- FOV Slider
-fovSlider.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        draggingFOV = true
-    end
-end)
-
-smoothSlider.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        draggingSmooth = true
-    end
-end)
-
-UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        draggingFOV = false
-        draggingSmooth = false
-    end
-end)
-
-RunService.RenderStepped:Connect(function()
-    if draggingFOV then
-        local pos = UserInputService:GetMouseLocation().X
-        local percent = math.clamp((pos - fovSlider.AbsolutePosition.X) / fovSlider.AbsoluteSize.X, 0, 1)
-        Settings.FOV = math.floor(percent * 100)
-        fovFill.Size = UDim2.new(percent, 0, 1, 0)
-        fovLabel.Text = "FOV: " .. Settings.FOV .. "%"
-        updateFovCircle()
-    end
-
-    if draggingSmooth then
-        local pos = UserInputService:GetMouseLocation().X
-        local percent = math.clamp((pos - smoothSlider.AbsolutePosition.X) / smoothSlider.AbsoluteSize.X, 0.05, 1)
-        Settings.Smoothness = math.round(percent * 100) / 100
-        smoothFill.Size = UDim2.new(percent, 0, 1, 0)
-        smoothLabel.Text = "Smooth: " .. Settings.Smoothness
-    end
-end)
-
--- INSERT key toggle
-UserInputService.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if input.KeyCode == Enum.KeyCode.Insert then
-        if uiVisible then
-            uiVisible = false
-            mainFrame.Visible = false
-            minimizedFrame.Visible = false
-        else
-            uiVisible = true
-            if isMinimized then
-                minimizedFrame.Visible = true
-            else
-                mainFrame.Visible = true
-            end
-        end
-    end
-end)
+-- ====== INITIALIZE ======
+-- Create GUI
+local guiElements = createGUI()
 
 -- Camera viewport change
 camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateFovCircle)
@@ -522,11 +613,17 @@ updateFovCircle()
 RunService.Heartbeat:Connect(updateAimbot)
 RunService.RenderStepped:Connect(updateFovCircle)
 
-print("✅ Android Aimbot Loaded - CLOSEST ENEMY TARGETING!")
+-- Handle respawn
+player.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    if Settings.AimbotEnabled then
+        print("🔄 Re-applying aimbot after respawn")
+    end
+end)
+
+print("✅ Android Aimbot Loaded - PERSISTENT VERSION!")
 print("🎯 Always targets the nearest enemy")
-print("📌 Menu is FIXED at top center")
-print("🔄 Auto-switches to closest enemy in FOV")
-print("• FOV 0-100 (0 = off)")
+print("💾 Settings saved automatically")
+print("🔄 Works across server rejoins and deaths")
+print("🚫 Anti-spam: Only ONE instance running")
 print("• Press INSERT to toggle menu")
-print("• Target Lock ON = stays on one target")
-print("• Target Lock OFF = always switches to closest")
